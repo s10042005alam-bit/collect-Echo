@@ -1,0 +1,1055 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="theme-color" content="#000000">
+    <title>Time Echo</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- React & ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    
+    <!-- Babel -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <style>
+        body {
+            background-color: #000;
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            touch-action: none;
+            -webkit-user-select: none;
+            user-select: none;
+            -webkit-touch-callout: none;
+            font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            height: 100vh;
+            width: 100vw;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        #root {
+            width: 100%;
+            height: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        /* Strict Game Container Size */
+        #game-container {
+            width: 800px;
+            height: 500px;
+            position: relative;
+            background-color: #0b0c10;
+            box-shadow: 0 0 50px rgba(0,0,0,0.8);
+            overflow: hidden;
+            /* Scaling will be handled by JS */
+            transform-origin: center center; 
+        }
+        canvas {
+            display: block;
+            touch-action: none;
+            image-rendering: pixelated; 
+            width: 100%;
+            height: 100%;
+        }
+        .custom-scrollbar::-webkit-scrollbar {
+            width: 4px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-track {
+            background: rgba(255, 255, 255, 0.05);
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb {
+            background: rgba(255, 255, 255, 0.2);
+            border-radius: 2px;
+        }
+        /* Animations */
+        @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+        @keyframes slide-up { from { transform: translateY(20px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+        @keyframes zoom-in { from { transform: scale(0.95); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+        
+        .animate-in { animation: fade-in 0.3s ease-out forwards; }
+        .slide-in { animation: slide-up 0.4s ease-out forwards; }
+        .zoom-in-95 { animation: zoom-in 0.3s ease-out forwards; }
+        
+        /* Utility */
+        .joystick-area {
+            -webkit-tap-highlight-color: transparent;
+        }
+        input[type=range] {
+            -webkit-appearance: none;
+            background: transparent;
+        }
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            height: 16px;
+            width: 16px;
+            border-radius: 50%;
+            background: #eab308;
+            cursor: pointer;
+            margin-top: -6px;
+        }
+        input[type=range]::-webkit-slider-runnable-track {
+            width: 100%;
+            height: 4px;
+            cursor: pointer;
+            background: #4b5563;
+            border-radius: 2px;
+        }
+    </style>
+<script type="importmap">
+{
+  "imports": {
+    "react": "https://esm.sh/react@^19.2.3",
+    "react-dom/": "https://esm.sh/react-dom@^19.2.3/",
+    "react/": "https://esm.sh/react@^19.2.3/"
+  }
+}
+</script>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useCallback } = React;
+
+        // ==========================================
+        // 1. CONSTANTS & DATA
+        // ==========================================
+        
+        const GAME_WIDTH = 800;
+        const GAME_HEIGHT = 500;
+
+        const PHYSICS = {
+            GRAVITY: 1.1,            
+            JUMP_STRENGTH: -16.5,    
+            // Double jump removed
+            BASE_MOVE_SPEED: 1.5,
+            MAX_SPEED: 9,
+            FRICTION: 0.82,
+            ECHO_COST: 20,
+            ENERGY_REGEN: 0.6,
+            MAX_ENERGY: 100,
+            RECALL_COST: 10,
+        };
+
+        const COLORS = {
+            PLAYER: '#ffffff',
+            PLATFORM_MOON: '#2d3436',
+            PLATFORM_EARTH_TOP: '#2ecc71', 
+            PLATFORM_EARTH_BODY: '#5d4037',
+            PLATFORM_KINGDOM: '#5d4037', 
+            STAR: '#f1c40f',
+            PLANT: '#00ff00',
+            SHIELD: '#3498db',
+        };
+
+        const PLAYER_COLORS = ['#ffffff', '#ff7675', '#74b9ff', '#fdcb6e', '#55efc4', '#a29bfe'];
+
+        const GAME_RULES = [
+            "1. MOVE: Joystick or WASD.",
+            "2. JUMP: Button A or Space (Single Jump).",
+            "3. BOX (L): Create a platform under you.",
+            "4. BREAK (B/X): Destroy boxes manually.",
+            "5. HEAD BONK: Jump into box bottom to break it.",
+            "6. RECALL (R): Teleport to safety.",
+        ];
+
+        const LEVELS = [
+            {
+                id: 1, name: "First Steps", difficulty: 'EASY',
+                platforms: [{ x: 0, y: 450, width: 800, height: 50 }, { x: 300, y: 300, width: 100, height: 30 }, { x: 500, y: 200, width: 100, height: 30 }],
+                stars: [{ id: 1, x: 350, y: 250, collected: false }, { id: 2, x: 550, y: 150, collected: false }, { id: 3, x: 100, y: 350, collected: false }],
+                start: { x: 50, y: 350 }
+            },
+            {
+                id: 2, name: "The Gap", difficulty: 'EASY',
+                platforms: [{ x: 0, y: 450, width: 250, height: 50 }, { x: 550, y: 450, width: 250, height: 50 }, { x: 350, y: 250, width: 100, height: 30 }],
+                stars: [{ id: 4, x: 400, y: 180, collected: false }, { id: 5, x: 700, y: 350, collected: false }, { id: 6, x: 100, y: 350, collected: false }],
+                start: { x: 50, y: 350 }
+            },
+            {
+                id: 3, name: "Verticality", difficulty: 'MEDIUM',
+                platforms: [{ x: 0, y: 450, width: 800, height: 50 }, { x: 350, y: 300, width: 100, height: 150 }],
+                stars: [{ id: 7, x: 400, y: 250, collected: false }, { id: 8, x: 700, y: 150, collected: false }, { id: 9, x: 50, y: 200, collected: false }],
+                start: { x: 50, y: 350 }
+            },
+            {
+                id: 4, name: "Islands", difficulty: 'MEDIUM',
+                platforms: [{ x: 50, y: 450, width: 100, height: 50 }, { x: 250, y: 350, width: 80, height: 30 }, { x: 450, y: 250, width: 80, height: 30 }, { x: 650, y: 150, width: 80, height: 30 }],
+                stars: [{ id: 10, x: 690, y: 100, collected: false }, { id: 11, x: 490, y: 200, collected: false }, { id: 12, x: 290, y: 300, collected: false }],
+                start: { x: 70, y: 350 }
+            },
+            {
+                id: 5, name: "Leap of Faith", difficulty: 'HARD',
+                platforms: [{ x: 0, y: 450, width: 150, height: 50 }, { x: 650, y: 450, width: 150, height: 50 }, { x: 380, y: 200, width: 40, height: 40 }],
+                stars: [{ id: 13, x: 400, y: 150, collected: false }, { id: 14, x: 400, y: 350, collected: false }, { id: 15, x: 725, y: 350, collected: false }],
+                start: { x: 50, y: 350 }
+            },
+            {
+                id: 6, name: "Sky High", difficulty: 'EXPERT',
+                platforms: [{ x: 0, y: 480, width: 800, height: 20 }, { x: 100, y: 380, width: 50, height: 20 }, { x: 650, y: 380, width: 50, height: 20 }, { x: 375, y: 150, width: 50, height: 20 }],
+                stars: [{ id: 16, x: 400, y: 100, collected: false }, { id: 17, x: 125, y: 300, collected: false }, { id: 18, x: 675, y: 300, collected: false }],
+                start: { x: 400, y: 430 }
+            }
+        ];
+
+        // ==========================================
+        // 2. AUDIO SYSTEM
+        // ==========================================
+
+        const playSound = (type) => {
+            try {
+                const AudioContext = window.AudioContext || window.webkitAudioContext;
+                if (!AudioContext) return;
+                
+                const ctx = new AudioContext();
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                
+                const now = ctx.currentTime;
+
+                if (type === 'jump') {
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(150, now);
+                    osc.frequency.exponentialRampToValueAtTime(300, now + 0.1);
+                    gain.gain.setValueAtTime(0.1, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+                    osc.start(now);
+                    osc.stop(now + 0.15);
+                } else if (type === 'break') {
+                    // Break sound
+                    osc.type = 'square';
+                    osc.frequency.setValueAtTime(150, now);
+                    osc.frequency.linearRampToValueAtTime(50, now + 0.1);
+                    gain.gain.setValueAtTime(0.1, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+                    osc.start(now);
+                    osc.stop(now + 0.1);
+                } else if (type === 'collect') {
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(600, now);
+                    osc.frequency.exponentialRampToValueAtTime(1200, now + 0.1);
+                    gain.gain.setValueAtTime(0.05, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+                    osc.start(now);
+                    osc.stop(now + 0.2);
+                } else if (type === 'echo') {
+                    osc.type = 'square';
+                    osc.frequency.setValueAtTime(100, now);
+                    osc.frequency.exponentialRampToValueAtTime(50, now + 0.1);
+                    gain.gain.setValueAtTime(0.05, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+                    osc.start(now);
+                    osc.stop(now + 0.1);
+                } else if (type === 'recall') {
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(300, now);
+                    osc.frequency.linearRampToValueAtTime(100, now + 0.2);
+                    gain.gain.setValueAtTime(0.1, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+                    osc.start(now);
+                    osc.stop(now + 0.2);
+                } else if (type === 'win') {
+                     [440, 554, 659, 880].forEach((freq, i) => {
+                         const o = ctx.createOscillator();
+                         const g = ctx.createGain();
+                         o.connect(g);
+                         g.connect(ctx.destination);
+                         o.type = 'triangle';
+                         o.frequency.value = freq;
+                         g.gain.setValueAtTime(0.1, now + i * 0.1);
+                         g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.1 + 0.3);
+                         o.start(now + i * 0.1);
+                         o.stop(now + i * 0.1 + 0.3);
+                     });
+                }
+            } catch (e) {
+                // Audio not supported or blocked
+            }
+        };
+
+        // ==========================================
+        // 3. REACT COMPONENTS
+        // ==========================================
+
+        // --- HUD ---
+        const HUD = ({ gameState, theme }) => {
+            const getCollectibleIcon = () => {
+                if (theme === 'EARTH') return '🌿';
+                if (theme === 'KINGDOM') return '🛡️';
+                return '⭐';
+            };
+
+            const getCollectibleName = () => {
+                 if (theme === 'EARTH') return 'Plants';
+                 if (theme === 'KINGDOM') return 'Shields';
+                 return 'Stars';
+            };
+
+            const formatTime = (ms) => {
+                const seconds = Math.floor(ms / 1000);
+                const mins = Math.floor(seconds / 60);
+                const secs = seconds % 60;
+                return `${mins}:${secs.toString().padStart(2, '0')}`;
+            };
+
+            return (
+                <div className="absolute top-0 left-0 w-full p-4 flex justify-between items-start pointer-events-none z-10">
+                    <div className="flex flex-col gap-2">
+                        <div className="bg-black/50 backdrop-blur-md border border-white/20 rounded-xl px-4 py-2 flex flex-col items-center shadow-lg">
+                            <span className="text-[10px] text-gray-400 uppercase tracking-widest">Level</span>
+                            <span className="text-xl font-bold text-white">{gameState.level}</span>
+                        </div>
+                        <div className="bg-black/50 backdrop-blur-md border border-white/20 rounded-xl px-4 py-2 flex flex-col items-center shadow-lg min-w-[80px]">
+                            <span className="text-[10px] text-gray-400 uppercase tracking-widest">Time</span>
+                            <span className="text-xl font-bold text-white font-mono">{formatTime(gameState.currentTime)}</span>
+                        </div>
+                    </div>
+
+                    <div className="flex-1 max-w-xs mx-4 mt-1">
+                        <div className="bg-black/50 backdrop-blur-md border border-white/20 rounded-xl p-3 shadow-lg">
+                            <div className="flex justify-between items-center mb-1">
+                                <span className="text-[10px] text-green-400 font-bold tracking-widest uppercase">Echo Power</span>
+                                <span className="text-[10px] text-white opacity-70">{Math.floor(gameState.energy)}%</span>
+                            </div>
+                            <div className="w-full h-3 bg-gray-800 rounded-full overflow-hidden relative">
+                                 <div className="absolute inset-0 bg-gray-900 shadow-inner"></div>
+                                <div 
+                                    className="h-full rounded-full transition-all duration-75 ease-linear shadow-[0_0_10px_rgba(0,255,0,0.4)]"
+                                    style={{ 
+                                        width: `${(gameState.energy / PHYSICS.MAX_ENERGY) * 100}%`,
+                                        background: 'linear-gradient(90deg, #2ecc71, #27ae60)'
+                                    }}
+                                />
+                            </div>
+                        </div>
+                    </div>
+
+                    <div className="bg-black/50 backdrop-blur-md border border-white/20 rounded-xl px-4 py-2 flex items-center gap-3 shadow-lg">
+                        <span className="text-2xl animate-pulse">{getCollectibleIcon()}</span>
+                        <div className="flex flex-col">
+                            <span className="text-[10px] text-gray-400 uppercase tracking-widest">{getCollectibleName()}</span>
+                            <span className="text-xl font-bold text-white text-right">{gameState.starsCollected} / {gameState.totalStars}</span>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // --- Controls ---
+        const Controls = ({ onInputStart, onInputEnd, isMobile, layout }) => {
+            const joystickRef = useRef(null);
+            const [stickPosition, setStickPosition] = useState({ x: 0, y: 0 });
+            const activeDirection = useRef(null);
+
+            const defaultLayout = {
+                joystick: { x: 15, y: 80, size: 1.0 },
+                jump: { x: 85, y: 75, size: 1.0 },
+                echo: { x: 70, y: 85, size: 1.0 },
+                recall: { x: 92, y: 50, size: 1.0 },
+                break: { x: 85, y: 55, size: 0.8 } // New Break Button
+            };
+
+            const currentLayout = layout || defaultLayout;
+            // Ensure break exists for older saves
+            if(!currentLayout.break) currentLayout.break = { x: 85, y: 55, size: 0.8 };
+
+            if (!isMobile) {
+                return (
+                    <div className="absolute bottom-4 left-0 w-full text-center pointer-events-none opacity-80 hidden md:block">
+                        <div className="inline-block bg-black/70 px-8 py-3 rounded-xl text-xs text-white backdrop-blur-md border border-white/20 shadow-xl font-mono tracking-wider">
+                            <span className="text-gray-300 font-bold">ARROWS</span> MOVE
+                            <span className="mx-4 text-gray-600">|</span>
+                            <span className="text-blue-400 font-bold">SPACE</span> JUMP
+                            <span className="mx-4 text-gray-600">|</span>
+                            <span className="text-green-400 font-bold">L</span> BOX
+                            <span className="mx-4 text-gray-600">|</span>
+                            <span className="text-red-400 font-bold">R</span> RECALL
+                            <span className="mx-4 text-gray-600">|</span>
+                            <span className="text-yellow-400 font-bold">B</span> BREAK
+                        </div>
+                    </div>
+                );
+            }
+
+            const bindTouch = (action) => ({
+                onTouchStart: (e) => { e.preventDefault(); e.stopPropagation(); onInputStart(action); },
+                onTouchEnd: (e) => { e.preventDefault(); e.stopPropagation(); onInputEnd(action); },
+                onMouseDown: (e) => { onInputStart(action); },
+                onMouseUp: (e) => { onInputEnd(action); },
+                onMouseLeave: (e) => { onInputEnd(action); }
+            });
+
+            const handleJoystickMove = (clientX, clientY) => {
+                if (!joystickRef.current) return;
+                const rect = joystickRef.current.getBoundingClientRect();
+                const centerX = rect.left + rect.width / 2;
+                const centerY = rect.top + rect.height / 2;
+                
+                let deltaX = clientX - centerX;
+                let deltaY = clientY - centerY;
+                const distance = Math.sqrt(deltaX * deltaX + deltaY * deltaY);
+                const maxDist = rect.width / 2;
+
+                if (distance > maxDist) {
+                    const angle = Math.atan2(deltaY, deltaX);
+                    deltaX = Math.cos(angle) * maxDist;
+                    deltaY = Math.sin(angle) * maxDist;
+                }
+
+                setStickPosition({ x: deltaX, y: deltaY });
+
+                const threshold = 10;
+                if (deltaX < -threshold) {
+                    if (activeDirection.current !== 'left') {
+                        if(activeDirection.current === 'right') onInputEnd('right');
+                        onInputStart('left');
+                        activeDirection.current = 'left';
+                    }
+                } else if (deltaX > threshold) {
+                     if (activeDirection.current !== 'right') {
+                        if(activeDirection.current === 'left') onInputEnd('left');
+                        onInputStart('right');
+                        activeDirection.current = 'right';
+                    }
+                } else {
+                     if (activeDirection.current) {
+                         onInputEnd(activeDirection.current);
+                         activeDirection.current = null;
+                     }
+                }
+            };
+
+            const handleJoystickTouchMove = (e) => {
+                e.preventDefault();
+                handleJoystickMove(e.touches[0].clientX, e.touches[0].clientY);
+            };
+
+            const handleJoystickEnd = (e) => {
+                if(e) e.preventDefault();
+                setStickPosition({ x: 0, y: 0 });
+                if (activeDirection.current) {
+                    onInputEnd(activeDirection.current);
+                    activeDirection.current = null;
+                }
+            };
+
+            const getStyle = (config) => ({
+                left: `${config.x}%`,
+                top: `${config.y}%`,
+                transform: `translate(-50%, -50%) scale(${config.size})`,
+                position: 'absolute'
+            });
+
+            return (
+                <div className="absolute inset-0 z-20 md:hidden select-none pointer-events-none overflow-hidden joystick-area">
+                    <div className="pointer-events-auto" style={getStyle(currentLayout.joystick)}>
+                         <div 
+                            ref={joystickRef}
+                            className="w-32 h-32 rounded-full bg-white/10 backdrop-blur-md border border-white/20 flex items-center justify-center touch-none shadow-lg active:bg-white/20 transition-colors"
+                            onTouchStart={(e) => handleJoystickMove(e.touches[0].clientX, e.touches[0].clientY)}
+                            onTouchMove={handleJoystickTouchMove}
+                            onTouchEnd={handleJoystickEnd}
+                        >
+                            <div className="w-12 h-12 rounded-full bg-white/90 shadow-[0_0_10px_rgba(255,255,255,0.5)] transition-transform duration-75" style={{ transform: `translate(${stickPosition.x}px, ${stickPosition.y}px)` }}></div>
+                        </div>
+                    </div>
+                    <button className="w-24 h-24 rounded-full bg-blue-600/50 border-2 border-blue-400/60 active:bg-blue-500/60 active:scale-95 transition-all shadow-xl flex items-center justify-center pointer-events-auto" style={getStyle(currentLayout.jump)} {...bindTouch('jump')}>
+                        <span className="font-bold text-sm text-white tracking-wider">JUMP</span>
+                    </button>
+                    <button className="w-20 h-20 rounded-full bg-green-900/60 border border-green-400/50 active:scale-95 transition-transform shadow-lg flex items-center justify-center pointer-events-auto" style={getStyle(currentLayout.echo)} {...bindTouch('create_echo')}>
+                        <span className="font-black text-green-200 text-xs">BOX</span>
+                    </button>
+                    <button className="w-16 h-16 rounded-full bg-red-900/60 border border-red-400/50 active:scale-95 transition-transform shadow-lg flex items-center justify-center pointer-events-auto" style={getStyle(currentLayout.recall)} {...bindTouch('recall')}>
+                         <span className="font-bold text-red-200 text-xs">R</span>
+                    </button>
+                    <button className="w-16 h-16 rounded-full bg-yellow-900/60 border border-yellow-400/50 active:scale-95 transition-transform shadow-lg flex items-center justify-center pointer-events-auto" style={getStyle(currentLayout.break)} {...bindTouch('break')}>
+                         <span className="font-bold text-yellow-200 text-xs">X</span>
+                    </button>
+                </div>
+            );
+        };
+
+        // --- Control Editor ---
+        const ControlEditor = ({ initialLayout, onSave, onCancel }) => {
+            const safeLayout = {
+                ...initialLayout,
+                break: initialLayout.break || { x: 85, y: 55, size: 0.8 }
+            };
+            const [layout, setLayout] = useState(safeLayout);
+            const [selectedBtn, setSelectedBtn] = useState(null);
+            const containerRef = useRef(null);
+
+            const handleDragMove = (clientX, clientY, key) => {
+                if (!containerRef.current) return;
+                const rect = containerRef.current.getBoundingClientRect();
+                
+                let xPct = ((clientX - rect.left) / rect.width) * 100;
+                let yPct = ((clientY - rect.top) / rect.height) * 100;
+                xPct = Math.max(0, Math.min(100, xPct));
+                yPct = Math.max(0, Math.min(100, yPct));
+
+                setLayout(prev => ({ ...prev, [key]: { ...prev[key], x: xPct, y: yPct } }));
+            };
+
+            const handleSizeChange = (delta) => {
+                if (!selectedBtn) return;
+                setLayout(prev => ({
+                    ...prev,
+                    [selectedBtn]: { ...prev[selectedBtn], size: Math.max(0.5, Math.min(2.0, prev[selectedBtn].size + delta)) }
+                }));
+            };
+
+            const renderButton = (key, label, colorClass, baseSize) => {
+                const config = layout[key];
+                const isSelected = selectedBtn === key;
+                
+                const onDown = (e) => {
+                     e.stopPropagation();
+                     setSelectedBtn(key);
+                };
+
+                return (
+                    <div
+                        className={`absolute flex items-center justify-center rounded-full border-2 cursor-move touch-none select-none ${colorClass} ${isSelected ? 'border-yellow-400 z-50 ring-4 ring-yellow-400/30' : 'border-white/30'}`}
+                        style={{ left: `${config.x}%`, top: `${config.y}%`, width: `${baseSize}px`, height: `${baseSize}px`, transform: `translate(-50%, -50%) scale(${config.size})` }}
+                        onTouchStart={onDown} onMouseDown={onDown}
+                    >
+                        <span className="font-bold text-white text-xs pointer-events-none">{label}</span>
+                        {isSelected && (
+                             <div className="absolute -bottom-8 left-1/2 -translate-x-1/2 bg-yellow-500 text-black text-[10px] px-1 rounded whitespace-nowrap">{(config.size * 100).toFixed(0)}%</div>
+                        )}
+                    </div>
+                );
+            };
+
+            const resetLayout = () => {
+                 setLayout({
+                    joystick: { x: 15, y: 80, size: 1.0 }, jump: { x: 85, y: 75, size: 1.0 }, echo: { x: 70, y: 85, size: 1.0 }, recall: { x: 92, y: 50, size: 1.0 }, break: { x: 85, y: 55, size: 0.8 }
+                });
+            };
+            
+            const onContainerMove = (e) => {
+                 if (!selectedBtn) return;
+                 let cx, cy;
+                 if (e.touches) { cx = e.touches[0].clientX; cy = e.touches[0].clientY; }
+                 else { cx = e.clientX; cy = e.clientY; }
+                 
+                 // For mouse, only drag if button is down
+                 if (!e.touches && e.buttons !== 1) return;
+                 
+                 handleDragMove(cx, cy, selectedBtn);
+            };
+
+            return (
+                <div className="absolute inset-0 bg-black/80 z-50 flex flex-col">
+                    <div className="bg-gray-900 p-4 border-b border-gray-700 flex justify-between items-center">
+                        <h2 className="text-white font-bold tracking-widest">CUSTOMIZE CONTROLS</h2>
+                        <div className="flex gap-4">
+                            <button onClick={resetLayout} className="text-xs text-red-400 uppercase font-bold px-4 py-2 border border-red-900 rounded hover:bg-red-900/20">Reset</button>
+                            <button onClick={() => onSave(layout)} className="text-xs text-black bg-yellow-500 uppercase font-bold px-6 py-2 rounded hover:bg-yellow-400">Save & Exit</button>
+                        </div>
+                    </div>
+                    <div 
+                        className="flex-1 relative overflow-hidden bg-gray-800 touch-none" 
+                        ref={containerRef} 
+                        onTouchMove={onContainerMove}
+                        onMouseMove={onContainerMove}
+                        onClick={() => setSelectedBtn(null)}
+                    >
+                         <div className="absolute inset-0 grid grid-cols-4 grid-rows-4 pointer-events-none opacity-10">{[...Array(16)].map((_, i) => <div key={i} className="border border-white"></div>)}</div>
+                         {renderButton('joystick', 'MOVE', 'bg-white/10', 128)}
+                         {renderButton('jump', 'JUMP', 'bg-blue-600/50', 96)}
+                         {renderButton('echo', 'BOX', 'bg-green-600/50', 80)}
+                         {renderButton('recall', 'R', 'bg-red-600/50', 64)}
+                         {renderButton('break', 'X', 'bg-yellow-600/50', 64)}
+                         <div className="absolute top-4 left-1/2 -translate-x-1/2 text-white/30 text-xs pointer-events-none">DRAG TO MOVE • TAP TO SELECT</div>
+                    </div>
+                    {selectedBtn && (
+                        <div className="bg-gray-900 p-6 border-t border-gray-700 flex flex-col items-center animate-in slide-in">
+                            <label className="text-yellow-400 text-xs font-bold mb-2 tracking-widest">BUTTON SIZE</label>
+                            <input type="range" min="0.5" max="2.0" step="0.1" value={layout[selectedBtn].size} onChange={(e) => handleSizeChange(parseFloat(e.target.value) - layout[selectedBtn].size)} className="w-full max-w-xs accent-yellow-500 h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer" />
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        // --- Game Canvas ---
+        const GameCanvas = ({ playerProfile, levelId, onLevelComplete, onExit, controlLayout }) => {
+            const canvasRef = useRef(null);
+            const requestRef = useRef(0);
+            const frameCountRef = useRef(0);
+            
+            const bgStarsRef = useRef([]);
+            const cloudsRef = useRef([]);
+            const birdsRef = useRef([]);
+            const planesRef = useRef([]);
+            const buildingsRef = useRef([]);
+            
+            const playerRef = useRef({ x: 0, y: 0, width: 28, height: 42, velocityX: 0, velocityY: 0, onGround: false, jumpCount: 0, facingRight: true, scaleX: 1, scaleY: 1, lastSafePosition: { x: 0, y: 0 }, coyoteTimer: 0, jumpBuffer: 0 });
+            const echoesRef = useRef([]);
+            const particlesRef = useRef([]);
+            const confettiRef = useRef([]);
+            const trailRef = useRef([]);
+            const levelRef = useRef(LEVELS[0]);
+            const inputRef = useRef({});
+            const prevInputRef = useRef({});
+
+            const gameStateRef = useRef({ level: levelId, starsCollected: 0, totalStars: 3, energy: 100, isGameOver: false, isLevelComplete: false, startTime: null, currentTime: 0, screenShake: 0 });
+            const [uiState, setUiState] = useState(gameStateRef.current);
+            const [isMobile, setIsMobile] = useState(false);
+
+            const lerp = (start, end, t) => start * (1 - t) + end * t;
+
+            useEffect(() => {
+                const stars = []; for (let i = 0; i < 100; i++) stars.push({ x: Math.random() * GAME_WIDTH, y: Math.random() * 500, size: Math.random() * 1.8, opacity: Math.random(), baseOpacity: Math.random(), twinkleSpeed: 0.005 + Math.random() * 0.02 });
+                bgStarsRef.current = stars;
+                const clouds = []; for (let i = 0; i < 12; i++) clouds.push({ x: Math.random() * GAME_WIDTH, y: Math.random() * 100, width: 60 + Math.random() * 100, speed: 0.05 + Math.random() * 0.15 });
+                cloudsRef.current = clouds;
+                const birds = []; for (let i=0; i<6; i++) birds.push({ x: Math.random() * GAME_WIDTH, y: 50 + Math.random() * 150, speed: 1.5 + Math.random(), wingOffset: Math.random() * 10 });
+                birdsRef.current = birds;
+                const buildings = []; let curX = -50; while(curX < GAME_WIDTH + 50) { const width = 40 + Math.random() * 60; const height = 150 + Math.random() * 300; buildings.push({ x: curX, width, height, color: Math.random() > 0.5 ? '#1e272e' : '#2d3436', windows: Math.random() > 0.3 }); curX += width - 5; }
+                buildingsRef.current = buildings;
+                const planes = []; if (Math.random() > 0.5) planes.push({ x: -100, y: 40 + Math.random() * 40, speed: 0.8 });
+                planesRef.current = planes;
+
+                const checkMobile = () => { setIsMobile(/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) || window.innerWidth < 768); };
+                checkMobile(); window.addEventListener('resize', checkMobile);
+                resetLevel(levelId);
+                return () => window.removeEventListener('resize', checkMobile);
+            }, [levelId]);
+
+            const resetLevel = (id) => {
+                const levelData = LEVELS.find(l => l.id === id) || LEVELS[0];
+                levelRef.current = JSON.parse(JSON.stringify(levelData)); 
+                playerRef.current = { x: levelRef.current.start.x, y: levelRef.current.start.y, width: 28, height: 42, velocityX: 0, velocityY: 0, onGround: false, jumpCount: 0, facingRight: true, scaleX: 1, scaleY: 1, lastSafePosition: { ...levelRef.current.start }, coyoteTimer: 0, jumpBuffer: 0 };
+                echoesRef.current = []; particlesRef.current = []; confettiRef.current = []; trailRef.current = []; inputRef.current = {}; prevInputRef.current = {}; frameCountRef.current = 0;
+                const newState = { level: id, starsCollected: 0, totalStars: levelRef.current.stars.length, energy: PHYSICS.MAX_ENERGY, isGameOver: false, isLevelComplete: false, startTime: null, currentTime: 0, screenShake: 0 };
+                gameStateRef.current = newState; setUiState(newState);
+            };
+
+            const handleNextLevel = () => {
+                const state = gameStateRef.current;
+                const nextId = state.level + 1;
+                if (nextId <= LEVELS.length) onLevelComplete(nextId, state.currentTime, `${state.starsCollected}/${state.totalStars}`);
+                else onLevelComplete(1, state.currentTime, `${state.starsCollected}/${state.totalStars}`);
+            };
+
+            const checkCollision = (r1, r2) => (r1.x < r2.x + r2.width && r1.x + r1.width > r2.x && r1.y < r2.y + r2.height && r1.y + r1.height > r2.y);
+            const createParticles = (x, y, count, color) => { for (let i = 0; i < count; i++) particlesRef.current.push({ x, y, vx: (Math.random() - 0.5) * 6, vy: (Math.random() - 0.5) * 6, life: 1.0, color, size: Math.random() * 3 + 1 }); };
+            const createConfetti = () => { for (let i = 0; i < 150; i++) confettiRef.current.push({ x: GAME_WIDTH/2, y: GAME_HEIGHT/2, vx: (Math.random() - 0.5) * 20, vy: (Math.random() - 0.8) * 20, life: 3.0, color: `hsl(${Math.random() * 360}, 100%, 50%)`, size: Math.random() * 6 + 3 }); };
+
+            const update = () => {
+                const player = playerRef.current; const level = levelRef.current; const state = gameStateRef.current; const input = inputRef.current; const prevInput = prevInputRef.current;
+                const speedMultiplier = playerProfile.echoSpeed || 1.0;
+
+                if (state.isLevelComplete) {
+                    for (let i = confettiRef.current.length - 1; i >= 0; i--) { const p = confettiRef.current[i]; p.x += p.vx; p.y += p.vy; p.vy += 0.3; p.life -= 0.01; if (p.life <= 0) confettiRef.current.splice(i, 1); }
+                    return;
+                }
+                const now = Date.now();
+                if ((input['left'] || input['right'] || input['jump']) && !state.startTime) state.startTime = now;
+                if (state.startTime) state.currentTime = now - state.startTime;
+
+                if (player.onGround) player.coyoteTimer = 6; else if (player.coyoteTimer > 0) player.coyoteTimer--;
+                if (input['jump'] && !prevInput['jump']) player.jumpBuffer = 5;
+                if (player.jumpBuffer > 0) player.jumpBuffer--;
+
+                if (input['create_echo'] && !prevInput['create_echo']) {
+                    if (state.energy >= PHYSICS.ECHO_COST && !player.onGround) {
+                        const echoY = Math.round(player.y + player.height);
+                        // ECHO JUMP FIX: Snap player up so they land on top
+                        player.y = echoY - player.height - 2; 
+                        player.velocityY = 0;
+                        echoesRef.current.push({ x: Math.round(player.x), y: echoY, width: 40, height: 40, id: Date.now(), life: 100 });
+                        state.energy -= PHYSICS.ECHO_COST; createParticles(player.x + player.width/2, player.y + player.height, 8, playerProfile.color);
+                        player.scaleX = 1.2; player.scaleY = 0.8; playSound('echo');
+                    }
+                }
+
+                // BREAK MANUAL
+                if (input['break'] && !prevInput['break']) {
+                    let closest = -1; let minD = 100;
+                    echoesRef.current.forEach((e, i) => {
+                        const d = Math.hypot((player.x + player.width/2) - (e.x + e.width/2), (player.y + player.height/2) - (e.y + e.height/2));
+                        if(d < minD) { minD = d; closest = i; }
+                    });
+                    if(closest !== -1) {
+                        const e = echoesRef.current[closest];
+                        createParticles(e.x+e.width/2, e.y+e.height/2, 10, playerProfile.color);
+                        echoesRef.current.splice(closest, 1);
+                        playSound('break');
+                    }
+                }
+
+                if (input['recall'] && !prevInput['recall']) {
+                    if (state.energy >= PHYSICS.RECALL_COST) {
+                        createParticles(player.x + player.width/2, player.y + player.height/2, 10, '#ffffff');
+                        player.x = player.lastSafePosition.x; player.y = player.lastSafePosition.y - 10; player.velocityX = 0; player.velocityY = 0;
+                        state.energy -= PHYSICS.RECALL_COST; playSound('recall');
+                    }
+                }
+                if (state.energy < PHYSICS.MAX_ENERGY) state.energy += PHYSICS.ENERGY_REGEN;
+
+                const currentMoveSpeed = PHYSICS.BASE_MOVE_SPEED * speedMultiplier;
+
+                if (input['left']) { player.velocityX -= currentMoveSpeed; player.facingRight = false; }
+                else if (input['right']) { player.velocityX += currentMoveSpeed; player.facingRight = true; }
+                else player.velocityX *= PHYSICS.FRICTION;
+                
+                const currentMaxSpeed = PHYSICS.MAX_SPEED * speedMultiplier;
+                player.velocityX = Math.max(Math.min(player.velocityX, currentMaxSpeed), -currentMaxSpeed);
+                if (Math.abs(player.velocityX) < 0.2) player.velocityX = 0;
+
+                if (Math.abs(player.velocityX) > 4 && frameCountRef.current % 3 === 0) trailRef.current.push({ x: player.x, y: player.y, vx: 0, vy: 0, life: 0.5, color: playerProfile.color, size: 1 });
+
+                if (player.jumpBuffer > 0) {
+                    if (player.coyoteTimer > 0) {
+                        player.velocityY = PHYSICS.JUMP_STRENGTH; player.onGround = false; player.jumpCount = 1; player.coyoteTimer = 0; player.jumpBuffer = 0;
+                        player.scaleX = 0.7; player.scaleY = 1.3; createParticles(player.x + player.width/2, player.y + player.height, 5, '#cccccc'); playSound('jump');
+                    }
+                    // DOUBLE JUMP REMOVED
+                }
+                player.velocityY += PHYSICS.GRAVITY;
+
+                let nextX = player.x + player.velocityX; let nextY = player.y + player.velocityY; const wasOnGround = player.onGround; player.onGround = false;
+                for (const plat of level.platforms) if (checkCollision({ ...player, x: nextX }, plat)) { nextX = player.x; player.velocityX = 0; }
+                for (const echo of echoesRef.current) if (checkCollision({ ...player, x: nextX }, echo)) { nextX = player.x; player.velocityX = 0; }
+                player.x = nextX;
+
+                for (const plat of level.platforms) {
+                    if (checkCollision({ ...player, y: nextY }, plat)) {
+                        if (player.velocityY > 0 && player.y + player.height <= plat.y + 10) { nextY = plat.y - player.height; player.onGround = true; player.velocityY = 0; player.jumpCount = 0; player.lastSafePosition = { x: player.x, y: player.y }; }
+                        else if (player.velocityY < 0) { nextY = plat.y + plat.height; player.velocityY = 0; }
+                    }
+                }
+                // ECHO COLLISION + MARIO BREAK
+                for (let i=echoesRef.current.length-1; i>=0; i--) {
+                    const echo = echoesRef.current[i];
+                    if (checkCollision({ ...player, y: nextY }, echo)) {
+                        if (player.velocityY > 0 && player.y + player.height <= echo.y + 10) { 
+                            nextY = echo.y - player.height; player.onGround = true; player.velocityY = 0; player.jumpCount = 0; player.lastSafePosition = { x: player.x, y: player.y }; 
+                        } else if (player.velocityY < 0) {
+                            // MARIO BREAK
+                            createParticles(echo.x+echo.width/2, echo.y+echo.height/2, 8, playerProfile.color);
+                            echoesRef.current.splice(i, 1);
+                            player.velocityY = 0; playSound('break');
+                        }
+                    }
+                }
+                player.y = nextY;
+
+                if (!wasOnGround && player.onGround) { player.scaleX = 1.4; player.scaleY = 0.6; createParticles(player.x + player.width/2, player.y + player.height, 4, '#888888'); }
+                player.scaleX = lerp(player.scaleX, 1, 0.15); player.scaleY = lerp(player.scaleY, 1, 0.15);
+
+                if (player.y > GAME_HEIGHT + 100) {
+                    if (state.energy >= PHYSICS.RECALL_COST) { player.x = player.lastSafePosition.x; player.y = player.lastSafePosition.y - 10; player.velocityY = 0; state.energy -= PHYSICS.RECALL_COST; playSound('recall'); }
+                    else { resetLevel(state.level); return; }
+                }
+                if (player.x < 0) player.x = 0; if (player.x > GAME_WIDTH - player.width) player.x = GAME_WIDTH - player.width;
+
+                level.stars.forEach(star => {
+                    if (!star.collected && Math.hypot((player.x + player.width/2) - star.x, (player.y + player.height/2) - star.y) < 35) {
+                        star.collected = true; state.starsCollected++; createParticles(star.x, star.y, 10, playerProfile.theme === 'EARTH' ? COLORS.PLANT : playerProfile.theme === 'KINGDOM' ? COLORS.SHIELD : COLORS.STAR); playSound('collect');
+                        if (state.starsCollected === state.totalStars) { state.isLevelComplete = true; createConfetti(); playSound('win'); setUiState({ ...state }); }
+                    }
+                });
+
+                [particlesRef, confettiRef, trailRef].forEach(ref => {
+                    for (let i = ref.current.length - 1; i >= 0; i--) { const p = ref.current[i]; p.x += p.vx; p.y += p.vy; p.life -= 0.05; if (p.life <= 0) ref.current.splice(i, 1); }
+                });
+
+                if (playerProfile.theme !== 'MOON') cloudsRef.current.forEach(c => { c.x += c.speed; if (c.x > GAME_WIDTH) c.x = -c.width; });
+                if (playerProfile.theme === 'EARTH') { birdsRef.current.forEach(b => { b.x += b.speed; if(b.x > GAME_WIDTH + 20) b.x = -20; }); planesRef.current.forEach(p => { p.x += p.speed; if(p.x > GAME_WIDTH + 100) p.x = -100; }); }
+
+                prevInputRef.current = { ...input }; frameCountRef.current++;
+                if (frameCountRef.current % 4 === 0) setUiState({ ...state });
+            };
+
+            const draw = (ctx) => {
+                const width = ctx.canvas.width; const height = ctx.canvas.height; const player = playerRef.current; const level = levelRef.current; const theme = playerProfile.theme;
+
+                if (theme === 'EARTH') {
+                    const grad = ctx.createLinearGradient(0, 0, 0, height); grad.addColorStop(0, '#2980b9'); grad.addColorStop(0.6, '#f39c12'); grad.addColorStop(1, '#2c3e50'); ctx.fillStyle = grad; ctx.fillRect(0,0,width,height);
+                    buildingsRef.current.forEach(b => { ctx.fillStyle = b.color; ctx.fillRect(b.x, height - 20 - b.height, b.width, b.height); ctx.fillStyle = 'rgba(0,0,0,0.2)'; ctx.fillRect(b.x + b.width - 10, height - 20 - b.height, 10, b.height); if(b.windows) { ctx.fillStyle = '#dfe6e9'; for(let wy = height - 40; wy > height - 20 - b.height + 10; wy -= 25) for(let wx = b.x + 8; wx < b.x + b.width - 12; wx += 18) if(Math.sin(wx * 12.9898 + wy * 78.233) > 0) ctx.fillRect(wx, wy, 10, 14); } });
+                    
+                } else if (theme === 'KINGDOM') {
+                    const grad = ctx.createLinearGradient(0, 0, 0, height); grad.addColorStop(0, '#130f40'); grad.addColorStop(1, '#535c68'); ctx.fillStyle = grad; ctx.fillRect(0,0,width,height);
+                    ctx.fillStyle = '#303952'; ctx.beginPath(); ctx.moveTo(0, height); ctx.lineTo(150, height-200); ctx.lineTo(300, height-150); ctx.lineTo(500, height-250); ctx.lineTo(800, height); ctx.fill();
+                    ctx.fillStyle = '#2d3436'; ctx.beginPath(); ctx.moveTo(0, height); ctx.lineTo(0, height-100); ctx.lineTo(100, height-100); ctx.lineTo(100, height-300); ctx.lineTo(150, height-400); ctx.lineTo(200, height-300); ctx.lineTo(200, height-100); ctx.lineTo(300, height-120); ctx.lineTo(300, height-350); ctx.lineTo(350, height-450); ctx.lineTo(400, height-350); ctx.lineTo(500, height-280); ctx.lineTo(550, height-380); ctx.lineTo(600, height-280); ctx.lineTo(800, height-100); ctx.lineTo(800, height); ctx.fill();
+                    ctx.fillStyle = '#f1c40f'; ctx.fillRect(145, height-350, 10, 20); ctx.fillRect(345, height-380, 10, 30); ctx.fillRect(545, height-330, 10, 15);
+                } else {
+                    ctx.fillStyle = '#0b0c10'; ctx.fillRect(0, 0, width, height);
+                    ctx.save(); ctx.beginPath(); ctx.arc(650, 120, 80, 0, Math.PI*2); ctx.shadowColor = 'rgba(255,255,255,0.5)'; ctx.shadowBlur = 50; ctx.fillStyle = '#dcdde1'; ctx.fill(); ctx.shadowBlur = 0; ctx.clip(); 
+                    ctx.fillStyle = 'rgba(0,0,0,0.1)'; [{x:620,y:100,r:15}, {x:680,y:130,r:20}, {x:660,y:80,r:10}, {x:600,y:140,r:8}, {x:700,y:100,r:12}].forEach(c => { ctx.beginPath(); ctx.arc(c.x, c.y, c.r, 0, Math.PI*2); ctx.fill(); ctx.strokeStyle = 'rgba(0,0,0,0.15)'; ctx.lineWidth = 2; ctx.stroke(); }); ctx.restore();
+                    bgStarsRef.current.forEach(star => { const pulse = Math.sin(Date.now() * star.twinkleSpeed) * 0.3 + 0.7; ctx.fillStyle = `rgba(255,255,255,${star.opacity * pulse})`; ctx.beginPath(); ctx.arc(star.x, star.y, star.size, 0, Math.PI*2); ctx.fill(); });
+                }
+
+                if (theme !== 'MOON') { ctx.fillStyle = 'rgba(255,255,255,0.7)'; cloudsRef.current.forEach(c => { ctx.beginPath(); ctx.arc(c.x, c.y, 20, 0, Math.PI*2); ctx.arc(c.x + 20, c.y - 10, 25, 0, Math.PI*2); ctx.arc(c.x + 40, c.y, 20, 0, Math.PI*2); ctx.fill(); }); }
+                if (theme === 'EARTH') { ctx.strokeStyle = '#000'; ctx.lineWidth = 2; birdsRef.current.forEach(b => { const flap = Math.sin(frameCountRef.current * 0.2 + b.wingOffset) * 5; ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(b.x - 5, b.y - flap); ctx.moveTo(b.x, b.y); ctx.lineTo(b.x + 5, b.y - flap); ctx.stroke(); }); ctx.fillStyle = '#fff'; planesRef.current.forEach(p => { ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - 20, p.y - 5); ctx.lineTo(p.x - 20, p.y + 5); ctx.fill(); }); }
+
+                trailRef.current.forEach(t => { ctx.globalAlpha = t.life * 0.4; ctx.fillStyle = t.color; ctx.fillRect(t.x, t.y, player.width, player.height); }); ctx.globalAlpha = 1;
+
+                echoesRef.current.forEach(echo => { ctx.fillStyle = playerProfile.color; ctx.globalAlpha = 0.6; ctx.fillRect(echo.x, echo.y, echo.width, echo.height); ctx.globalAlpha = 1; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.strokeRect(echo.x, echo.y, echo.width, echo.height); ctx.beginPath(); ctx.moveTo(echo.x, echo.y); ctx.lineTo(echo.x+echo.width, echo.y+echo.height); ctx.stroke(); ctx.beginPath(); ctx.moveTo(echo.x+echo.width, echo.y); ctx.lineTo(echo.x, echo.y+echo.height); ctx.stroke(); });
+
+                level.platforms.forEach(plat => {
+                    if (theme === 'EARTH') { 
+                         ctx.fillStyle = COLORS.PLATFORM_EARTH_BODY; ctx.fillRect(plat.x, plat.y, plat.width, plat.height); 
+                         ctx.fillStyle = COLORS.PLATFORM_EARTH_TOP; ctx.fillRect(plat.x, plat.y, plat.width, 6);
+                         ctx.fillStyle = 'rgba(0,0,0,0.1)'; for(let i=0; i<plat.width; i+=20) { ctx.fillRect(plat.x + i, plat.y + 10, 10, plat.height - 10); }
+                    } else if (theme === 'KINGDOM') { 
+                        ctx.fillStyle = '#7f8c8d'; ctx.fillRect(plat.x, plat.y, plat.width, plat.height); ctx.fillStyle = 'rgba(0,0,0,0.2)'; for(let i=plat.x; i<plat.x+plat.width; i+=20) ctx.fillRect(i, plat.y, 2, plat.height); ctx.fillRect(plat.x, plat.y + plat.height/2, plat.width, 2); 
+                    } else { 
+                        ctx.fillStyle = COLORS.PLATFORM_MOON; ctx.fillRect(plat.x, plat.y, plat.width, plat.height); ctx.fillStyle = 'rgba(255,255,255,0.05)'; ctx.fillRect(plat.x, plat.y, plat.width, 4); ctx.strokeStyle = '#000'; ctx.strokeRect(plat.x, plat.y, plat.width, plat.height); 
+                    }
+                });
+
+                level.stars.forEach(star => {
+                    if (!star.collected) {
+                        const time = Date.now() / 300; ctx.save(); ctx.translate(star.x, star.y); ctx.scale(Math.sin(time) * 0.1 + 0.9, 1);
+                        if (theme === 'EARTH') { ctx.fillStyle = COLORS.PLANT; ctx.shadowColor = COLORS.PLANT; ctx.shadowBlur = 15; ctx.fillRect(-2, 5, 4, 10); ctx.beginPath(); ctx.ellipse(-5, 0, 8, 4, -0.5, 0, Math.PI*2); ctx.fill(); ctx.beginPath(); ctx.ellipse(5, 0, 8, 4, 0.5, 0, Math.PI*2); ctx.fill(); ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(0, -5, 4, 0, Math.PI*2); ctx.fill(); }
+                        else if (theme === 'KINGDOM') { ctx.fillStyle = COLORS.SHIELD; ctx.shadowColor = COLORS.SHIELD; ctx.shadowBlur = 10; ctx.beginPath(); ctx.moveTo(-10, -10); ctx.lineTo(10, -10); ctx.lineTo(10, 0); ctx.quadraticCurveTo(0, 15, -10, 0); ctx.closePath(); ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke(); ctx.fillStyle = '#fff'; ctx.fillRect(-2, -8, 4, 14); ctx.fillRect(-8, -4, 16, 4); }
+                        else { ctx.fillStyle = COLORS.STAR; ctx.shadowColor = COLORS.STAR; ctx.shadowBlur = 15; ctx.beginPath(); for(let i=0; i<5; i++){ ctx.lineTo(Math.cos((18+i*72)/180*Math.PI)*12, -Math.sin((18+i*72)/180*Math.PI)*12); ctx.lineTo(Math.cos((54+i*72)/180*Math.PI)*6, -Math.sin((54+i*72)/180*Math.PI)*6); } ctx.closePath(); ctx.fill(); }
+                        ctx.restore();
+                    }
+                });
+
+                // Draw Skin
+                ctx.save(); ctx.translate(player.x + player.width/2, player.y + player.height); ctx.scale(player.facingRight ? player.scaleX : -player.scaleX, player.scaleY); ctx.translate(-player.width/2, -player.height);
+                const w = player.width; const h = player.height;
+                if (playerProfile.skin === 'MUSHROOM') { ctx.fillStyle = '#f5e0dc'; ctx.fillRect(6, h-20, w-12, 18); ctx.fillStyle = '#d63031'; ctx.beginPath(); ctx.arc(w/2, 12, 18, Math.PI, 0); ctx.fill(); ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(w/2, 6, 4, 0, Math.PI*2); ctx.fill(); ctx.beginPath(); ctx.arc(w/2 - 10, 10, 3, 0, Math.PI*2); ctx.fill(); ctx.beginPath(); ctx.arc(w/2 + 10, 10, 3, 0, Math.PI*2); ctx.fill(); ctx.fillStyle = '#000'; ctx.fillRect(10, 24, 2, 4); ctx.fillRect(w-12, 24, 2, 4); }
+                else if (playerProfile.skin === 'PLUMBER') { ctx.fillStyle = '#0984e3'; ctx.fillRect(4, h-16, 8, 16); ctx.fillRect(w-12, h-16, 8, 16); ctx.fillRect(6, h-24, w-12, 10); ctx.fillStyle = playerProfile.color === '#ffffff' ? '#d63031' : playerProfile.color; ctx.fillRect(2, h-32, w-4, 12); ctx.fillRect(-2, h-28, 6, 16); ctx.fillRect(w-4, h-28, 6, 16); ctx.fillStyle = '#ffeaa7'; ctx.fillRect(4, 4, w-8, 16); ctx.fillStyle = playerProfile.color === '#ffffff' ? '#d63031' : playerProfile.color; ctx.fillRect(2, 0, w-4, 6); ctx.fillRect(2, 4, w, 3); ctx.fillStyle = '#000'; ctx.fillRect(w-10, 16, 8, 2); }
+                else if (playerProfile.skin === 'ALIEN') { ctx.fillStyle = '#55efc4'; ctx.beginPath(); ctx.ellipse(w/2, 12, 14, 10, 0, 0, Math.PI*2); ctx.fill(); ctx.fillRect(8, 22, w-16, 18); ctx.fillStyle = '#000'; ctx.beginPath(); ctx.ellipse(w/2 - 6, 12, 4, 6, -0.2, 0, Math.PI*2); ctx.fill(); ctx.beginPath(); ctx.ellipse(w/2 + 6, 12, 4, 6, 0.2, 0, Math.PI*2); ctx.fill(); }
+                else if (playerProfile.skin === 'HUMAN') { ctx.fillStyle = playerProfile.color; ctx.fillRect(4, 18, w-8, 14); ctx.fillStyle = '#0984e3'; ctx.fillRect(6, 32, 6, 10); ctx.fillRect(w-12, 32, 6, 10); ctx.fillStyle = '#fab1a0'; ctx.beginPath(); ctx.arc(w/2, 12, 10, 0, Math.PI*2); ctx.fill(); ctx.fillStyle = '#000'; ctx.fillRect(10, 10, 2, 2); ctx.fillRect(w-12, 10, 2, 2); ctx.beginPath(); ctx.arc(w/2, 14, 4, 0, Math.PI); ctx.stroke(); }
+                else { ctx.fillStyle = '#b2bec3'; ctx.fillRect(-4, 12, 6, 20); ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.roundRect(0, 10, w, 24, 4); ctx.fill(); ctx.fillStyle = '#ffffff'; ctx.fillRect(2, 34, 10, 8); ctx.fillRect(w - 12, 34, 10, 8); ctx.fillStyle = '#636e72'; ctx.fillRect(2, 38, 10, 4); ctx.fillRect(w - 12, 38, 10, 4); ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(w/2, 10, 12, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = '#2d3436'; ctx.beginPath(); ctx.roundRect(w/2 - 2, 6, 12, 8, 2); ctx.fill(); ctx.fillStyle = playerProfile.color; ctx.fillRect(6, 20, w - 12, 4); }
+                ctx.restore();
+
+                particlesRef.current.forEach(p => { ctx.globalAlpha = p.life; ctx.fillStyle = p.color; ctx.fillRect(p.x, p.y, p.size, p.size); });
+                confettiRef.current.forEach(p => { ctx.globalAlpha = p.life; ctx.fillStyle = p.color; ctx.fillRect(p.x, p.y, p.size, p.size); });
+                ctx.globalAlpha = 1;
+
+                const gradient = ctx.createRadialGradient(width/2, height/2, height/3, width/2, height/2, height); gradient.addColorStop(0, 'rgba(0,0,0,0)'); gradient.addColorStop(1, 'rgba(0,0,0,0.5)'); ctx.fillStyle = gradient; ctx.fillRect(0,0,width,height);
+                ctx.fillStyle = 'rgba(255,255,255,0.1)'; ctx.font = '10px monospace'; ctx.fillText("Made by Sam", width - 70, height - 10);
+            };
+
+            const loop = () => { update(); if (canvasRef.current) { const ctx = canvasRef.current.getContext('2d'); ctx.imageSmoothingEnabled = false; if (ctx) draw(ctx); } requestRef.current = requestAnimationFrame(loop); };
+            const handleKeyDown = useCallback((e) => { const key = e.key.toLowerCase(); if(key==='arrowleft'||key==='a')inputRef.current['left']=true; if(key==='arrowright'||key==='d')inputRef.current['right']=true; if(key===' '||key==='arrowup'||key==='w')inputRef.current['jump']=true; if(key==='l')inputRef.current['create_echo']=true; if(key==='r')inputRef.current['recall']=true; if(key==='b')inputRef.current['break']=true; }, []);
+            const handleKeyUp = useCallback((e) => { const key = e.key.toLowerCase(); if(key==='arrowleft'||key==='a')inputRef.current['left']=false; if(key==='arrowright'||key==='d')inputRef.current['right']=false; if(key===' '||key==='arrowup'||key==='w')inputRef.current['jump']=false; if(key==='l')inputRef.current['create_echo']=false; if(key==='r')inputRef.current['recall']=false; if(key==='b')inputRef.current['break']=false; }, []);
+
+            useEffect(() => { window.addEventListener('keydown', handleKeyDown); window.addEventListener('keyup', handleKeyUp); requestRef.current = requestAnimationFrame(loop); return () => { window.removeEventListener('keydown', handleKeyDown); window.removeEventListener('keyup', handleKeyUp); if (requestRef.current) cancelAnimationFrame(requestRef.current); }; }, [handleKeyDown, handleKeyUp, levelId]);
+            
+            // --- STRICT SCALE TO FIT LOGIC ---
+            useEffect(() => {
+                const fitScreen = () => {
+                    const wrapper = document.getElementById('game-container');
+                    if (wrapper) {
+                        const scale = Math.min(window.innerWidth / GAME_WIDTH, window.innerHeight / GAME_HEIGHT) * 0.95; // 95% to leave margin
+                        wrapper.style.transform = `scale(${scale})`;
+                    }
+                    if (canvasRef.current) {
+                        canvasRef.current.width = GAME_WIDTH;
+                        canvasRef.current.height = GAME_HEIGHT;
+                    }
+                };
+                window.addEventListener('resize', fitScreen);
+                fitScreen();
+                return () => window.removeEventListener('resize', fitScreen);
+            }, []);
+
+            return (
+                <div id="game-container">
+                    <canvas ref={canvasRef} />
+                    <HUD gameState={uiState} theme={playerProfile.theme} />
+                    <Controls onInputStart={(a)=>inputRef.current[a]=true} onInputEnd={(a)=>inputRef.current[a]=false} isMobile={isMobile} layout={controlLayout} />
+                    <div className="absolute top-2 right-4 flex flex-col items-end pointer-events-auto z-50">
+                         <button onClick={onExit} className="px-3 py-1 bg-red-900/40 rounded text-[10px] uppercase tracking-widest hover:bg-red-900/80 transition-colors border border-red-500/30 text-red-200 backdrop-blur-sm mb-1">Exit</button>
+                        <div className="text-[10px] text-gray-400 tracking-widest bg-black/40 px-2 py-0.5 rounded backdrop-blur-sm border border-white/10">SECTOR {levelId}</div>
+                    </div>
+                    {uiState.isLevelComplete && (
+                        <div className="absolute inset-0 bg-black/90 flex flex-col items-center justify-center z-50 animate-in text-center">
+                            <h2 className="text-4xl font-black text-white mb-2 tracking-widest drop-shadow-md">SECTOR CLEARED</h2>
+                            <div className="flex gap-8 mb-8 mt-4">
+                                <div className="flex flex-col items-center"><span className="text-xs text-gray-400 uppercase tracking-widest">Time</span><span className="text-3xl font-mono text-yellow-400">{Math.floor(uiState.currentTime / 1000 / 60)}:{(Math.floor(uiState.currentTime / 1000) % 60).toString().padStart(2,'0')}</span></div>
+                                <div className="flex flex-col items-center"><span className="text-xs text-gray-400 uppercase tracking-widest">Score</span><span className="text-3xl font-mono text-green-400">{uiState.starsCollected}/{uiState.totalStars}</span></div>
+                            </div>
+                            <button onClick={handleNextLevel} className="px-8 py-4 bg-white text-black font-bold tracking-[0.3em] rounded hover:bg-gray-200 transition-all active:scale-95">NEXT SECTOR</button>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        // --- Main App ---
+        const App = () => {
+            const [screen, setScreen] = useState('LOADING');
+            const [playerProfile, setPlayerProfile] = useState({ 
+                name: 'Player', 
+                color: PLAYER_COLORS[0], 
+                skin: 'ASTRONAUT', 
+                theme: 'MOON',
+                echoSpeed: 1.0 // Default Speed Multiplier
+            });
+            const [showSettings, setShowSettings] = useState(false);
+            const [settingsTab, setSettingsTab] = useState('LOOK');
+            const [selectedLevel, setSelectedLevel] = useState(1);
+            const [loadingProgress, setLoadingProgress] = useState(0);
+            const [history, setHistory] = useState([]);
+            const [controlLayout, setControlLayout] = useState(undefined);
+
+            useEffect(() => {
+                const saved = localStorage.getItem('collectingEcho_history'); if (saved) try { setHistory(JSON.parse(saved)); } catch (e) {}
+                const savedLayout = localStorage.getItem('collectingEcho_controls'); if (savedLayout) try { setControlLayout(JSON.parse(savedLayout)); } catch (e) {}
+            }, []);
+
+            const saveHistory = (level, timeMs, score) => {
+                const seconds = Math.floor(timeMs / 1000); const mins = Math.floor(seconds / 60); const secs = seconds % 60; const timeStr = `${mins}:${secs.toString().padStart(2, '0')}`;
+                const newEntry = { date: new Date().toLocaleDateString(), level, theme: playerProfile.theme, time: timeStr, score };
+                const updated = [newEntry, ...history].slice(0, 20); setHistory(updated); localStorage.setItem('collectingEcho_history', JSON.stringify(updated));
+            };
+
+            const saveControlLayout = (layout) => { setControlLayout(layout); localStorage.setItem('collectingEcho_controls', JSON.stringify(layout)); setScreen('MENU'); };
+
+            useEffect(() => {
+                if (screen === 'LOADING') {
+                    let startTime = performance.now(); const duration = 2000;
+                    const animateLoad = (currentTime) => {
+                        const elapsed = currentTime - startTime; const progress = Math.min((elapsed / duration) * 100, 100); setLoadingProgress(progress);
+                        if (progress < 100) requestAnimationFrame(animateLoad); else setTimeout(() => setScreen('MENU'), 300);
+                    };
+                    requestAnimationFrame(animateLoad);
+                }
+            }, [screen]);
+
+            const startGame = (levelId) => { setSelectedLevel(levelId); setScreen('GAME'); };
+
+            const renderLoading = () => (
+                <div className="flex flex-col items-center justify-center h-full w-full bg-black z-50 relative">
+                    <div className="relative mb-12"><div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-48 h-48 bg-yellow-400/20 rounded-full blur-3xl animate-pulse"></div><div className="text-6xl animate-bounce">⭐</div></div>
+                    <h2 className="text-2xl font-light text-white tracking-[0.3em] mb-4">COLLECTING ECHO</h2>
+                    <div className="w-64 h-2 bg-gray-900 rounded-full overflow-hidden border border-white/10"><div className="h-full bg-yellow-400 shadow-[0_0_15px_#facc15]" style={{ width: `${loadingProgress}%` }} /></div>
+                    <div className="absolute bottom-6 right-6 text-white/30 font-mono text-xs tracking-widest">Made by Sam</div>
+                </div>
+            );
+
+            const renderMenu = () => (
+                <div className="flex flex-col items-center w-full max-w-md z-10 animate-in">
+                    <header className="text-center mb-8"><h1 className="text-6xl font-thin text-white tracking-widest mb-2 font-serif">COLLECTING<br/><span className="font-bold text-yellow-400">ECHO</span></h1><div className="h-px w-32 bg-gradient-to-r from-transparent via-white/30 to-transparent mx-auto"></div></header>
+                    <div className="bg-black/60 backdrop-blur-xl border border-white/10 p-8 w-full shadow-2xl relative rounded-xl">
+                        <div className="mb-8 space-y-6">
+                            <div><label className="text-[10px] text-gray-400 uppercase tracking-widest block font-bold mb-2">Enter Name</label><input type="text" value={playerProfile.name} onChange={(e) => setPlayerProfile({...playerProfile, name: e.target.value})} className="w-full bg-white/5 border border-white/10 rounded px-4 py-3 text-lg text-white focus:outline-none focus:border-yellow-400 transition-colors placeholder-white/20" placeholder="PLAYER NAME" maxLength={12} /></div>
+                            <div><label className="text-[10px] text-gray-400 uppercase tracking-widest block font-bold mb-2">Choose Echo Color</label><div className="flex gap-3 justify-center">{PLAYER_COLORS.map(c => (<button key={c} onClick={() => setPlayerProfile({...playerProfile, color: c})} className={`w-8 h-8 rounded-full transition-all duration-200 border-2 ${playerProfile.color === c ? 'border-white ring-2 ring-white/50' : 'border-transparent opacity-50 hover:opacity-100'}`} style={{ backgroundColor: c }} />))}</div></div>
+                        </div>
+                        <button onClick={() => setScreen('LEVEL_SELECT')} className="w-full py-4 bg-yellow-500 text-black font-black text-sm tracking-[0.2em] rounded hover:bg-yellow-400 transition-all shadow-lg active:scale-95 mb-4">START GAME</button>
+                        <button onClick={() => setShowSettings(true)} className="w-full py-3 bg-white/5 border border-white/10 rounded text-gray-300 hover:text-white hover:bg-white/10 font-bold text-xs tracking-[0.2em] transition-all flex items-center justify-center gap-2"><span>⚙️</span> SETTINGS</button>
+                    </div>
+                </div>
+            );
+
+            return (
+                <div className="min-h-screen w-full flex flex-col items-center justify-center text-white overflow-hidden select-none font-sans relative">
+                    {screen === 'LOADING' ? renderLoading() : (
+                        <>
+                            <div className={`absolute inset-0 z-0 opacity-40 ${playerProfile.theme === 'EARTH' ? 'bg-gradient-to-b from-blue-900 to-orange-800' : playerProfile.theme === 'KINGDOM' ? 'bg-gradient-to-b from-slate-900 to-slate-700' : 'bg-[url("https://www.transparenttextures.com/patterns/stardust.png")] bg-black'}`}></div>
+                            <div className="w-full h-full relative z-10 flex flex-col items-center justify-center p-4">
+                                {screen === 'MENU' && renderMenu()}
+                                {screen === 'LEVEL_SELECT' && (
+                                    <div className="flex flex-col items-center w-full max-w-5xl z-10 animate-in px-4">
+                                        <h2 className="text-3xl font-thin text-white mb-8 tracking-[0.2em] border-b border-white/10 pb-4">SELECT SECTOR</h2>
+                                        <div className="grid grid-cols-2 md:grid-cols-3 gap-4 w-full">
+                                            {LEVELS.map((level) => (<button key={level.id} onClick={() => startGame(level.id)} className="aspect-video bg-white/5 backdrop-blur-sm border border-white/10 flex flex-col items-center justify-center hover:bg-white/10 hover:border-yellow-500 transition-all group relative overflow-hidden rounded-lg p-4"><span className="text-xs text-gray-500 uppercase tracking-widest mb-1">{level.difficulty}</span><span className="text-2xl font-bold text-white group-hover:text-yellow-400 transition-colors font-serif mb-2">{level.id}. {level.name}</span><div className="flex gap-1">{[...Array(3)].map((_, i) => (<div key={i} className={`w-2 h-2 rounded-full ${i < level.stars.length ? 'bg-yellow-500/20' : 'bg-white/5'}`}></div>))}</div></button>))}
+                                        </div>
+                                        <button onClick={() => setScreen('MENU')} className="mt-8 text-gray-500 hover:text-white transition-colors uppercase text-[10px] tracking-[0.2em]">Back to Base</button>
+                                    </div>
+                                )}
+                                {screen === 'GAME' && (
+                                    <div className="w-full h-full flex flex-col items-center justify-center">
+                                        <GameCanvas playerProfile={playerProfile} levelId={selectedLevel} onLevelComplete={(nextLevel, time, score) => { saveHistory(selectedLevel, time, score); setSelectedLevel(nextLevel); }} onExit={() => setScreen('MENU')} controlLayout={controlLayout} />
+                                    </div>
+                                )}
+                                {screen === 'CONTROLS_EDIT' && (
+                                    <ControlEditor initialLayout={controlLayout || { joystick: { x: 15, y: 80, size: 1.0 }, jump: { x: 85, y: 75, size: 1.0 }, echo: { x: 70, y: 85, size: 1.0 }, recall: { x: 92, y: 50, size: 1.0 }, break: { x: 85, y: 55, size: 0.8 } }} onSave={saveControlLayout} onCancel={() => setScreen('MENU')} />
+                                )}
+                            </div>
+                            {showSettings && (
+                                <div className="absolute inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-4 animate-in">
+                                    <div className="bg-[#111] border border-white/20 w-full max-w-xl shadow-2xl rounded-xl overflow-hidden flex flex-col max-h-[80vh]">
+                                        <div className="flex justify-between items-center p-6 border-b border-white/10 bg-white/5"><h2 className="text-xl font-bold text-white tracking-widest">SETTINGS</h2><button onClick={() => setShowSettings(false)} className="text-gray-500 hover:text-white">✕</button></div>
+                                        <div className="flex border-b border-white/10 overflow-x-auto">
+                                            {['LOOK', 'GAMEPLAY', 'CONTROLS', 'HISTORY', 'RULE_BOOK'].map(tab => (
+                                                <button key={tab} onClick={() => setSettingsTab(tab)} className={`flex-1 min-w-[80px] py-4 text-xs font-bold tracking-widest ${settingsTab === tab ? 'bg-white/10 text-yellow-400' : 'text-gray-500 hover:text-white'}`}>{tab.replace('_', ' ')}</button>
+                                            ))}
+                                        </div>
+                                        <div className="p-6 overflow-y-auto custom-scrollbar">
+                                            {settingsTab === 'LOOK' && (
+                                                <div className="space-y-8">
+                                                    <div><h3 className="text-xs text-gray-400 uppercase tracking-widest mb-4 font-bold">Character Skin</h3><div className="grid grid-cols-3 gap-3">{['ASTRONAUT', 'MUSHROOM', 'PLUMBER', 'ALIEN', 'HUMAN'].map(skin => (<button key={skin} onClick={() => setPlayerProfile({...playerProfile, skin: skin})} className={`py-3 border rounded transition-all text-xs font-bold ${playerProfile.skin === skin ? 'bg-yellow-500 text-black border-yellow-500' : 'border-white/20 text-gray-400 hover:border-white'}`}>{skin}</button>))}</div></div>
+                                                    <div><h3 className="text-xs text-gray-400 uppercase tracking-widest mb-4 font-bold">World Theme</h3><div className="grid grid-cols-3 gap-3">{['MOON', 'EARTH', 'KINGDOM'].map(theme => (<button key={theme} onClick={() => setPlayerProfile({...playerProfile, theme: theme})} className={`py-3 border rounded transition-all text-xs font-bold ${playerProfile.theme === theme ? 'bg-blue-500 text-white border-blue-500' : 'border-white/20 text-gray-400 hover:border-white'}`}>{theme}</button>))}</div></div>
+                                                </div>
+                                            )}
+                                            {settingsTab === 'GAMEPLAY' && (
+                                                <div className="space-y-8">
+                                                    <div>
+                                                        <h3 className="text-xs text-gray-400 uppercase tracking-widest mb-4 font-bold">Echo Speed (Multiplier)</h3>
+                                                        <div className="flex items-center gap-4">
+                                                            <span className="text-xs text-gray-500 font-mono">0.5x</span>
+                                                            <input 
+                                                                type="range" 
+                                                                min="0.5" 
+                                                                max="2.0" 
+                                                                step="0.1" 
+                                                                value={playerProfile.echoSpeed || 1.0}
+                                                                onChange={(e) => setPlayerProfile({...playerProfile, echoSpeed: parseFloat(e.target.value)})}
+                                                                className="flex-1"
+                                                            />
+                                                            <span className="text-xs text-yellow-400 font-bold font-mono w-10 text-right">{(playerProfile.echoSpeed || 1.0).toFixed(1)}x</span>
+                                                        </div>
+                                                        <p className="text-[10px] text-gray-500 mt-2">Adjusts how fast the player moves. Lower for precision, higher for speedrunning.</p>
+                                                    </div>
+                                                </div>
+                                            )}
+                                            {settingsTab === 'CONTROLS' && (
+                                                <div className="space-y-4 text-center">
+                                                    <p className="text-sm text-gray-400 mb-4">Adjust the position and size of mobile controls.</p>
+                                                    <button onClick={() => { setShowSettings(false); setScreen('CONTROLS_EDIT'); }} className="w-full py-4 bg-white/10 border border-white/20 rounded hover:bg-white/20 transition-all font-bold tracking-widest text-sm flex items-center justify-center gap-2"><span>🎮</span> CUSTOMIZE LAYOUT</button>
+                                                </div>
+                                            )}
+                                            {settingsTab === 'HISTORY' && (
+                                                <div className="space-y-2">
+                                                     <div className="grid grid-cols-4 text-[10px] text-gray-500 uppercase tracking-widest mb-2 px-2"><div>Date</div><div>Level</div><div>Time</div><div className="text-right">Score</div></div>
+                                                     {history.length === 0 ? <div className="text-center text-gray-600 py-8 text-xs italic">No mission records found</div> : history.map((entry, idx) => (<div key={idx} className="grid grid-cols-4 bg-white/5 p-3 rounded text-sm text-gray-300 border-b border-white/5"><div className="text-xs text-gray-500">{entry.date}</div><div className="font-bold text-white">Lvl {entry.level} <span className="text-[10px] font-normal text-gray-500 opacity-50 ml-1">({entry.theme})</span></div><div className="font-mono text-yellow-400">{entry.time}</div><div className="text-right font-bold text-green-400">{entry.score}</div></div>))}
+                                                </div>
+                                            )}
+                                            {settingsTab === 'RULE_BOOK' && (
+                                                <div className="space-y-4">
+                                                     <div className="text-center mb-6"><h3 className="text-lg font-serif text-yellow-400 tracking-widest">MISSION DIRECTIVES</h3><div className="h-px w-24 bg-white/20 mx-auto mt-2"></div></div>
+                                                     {GAME_RULES.map((rule, idx) => (<div key={idx} className="flex gap-4 items-start bg-white/5 p-4 rounded-lg border border-white/5 hover:border-yellow-400/30 transition-colors"><span className="text-yellow-500 font-mono text-xl mt-[-2px]">0{idx+1}</span><p className="text-sm text-gray-300 leading-relaxed font-light tracking-wide">{rule.substring(3)}</p></div>))}
+                                                </div>
+                                            )}
+                                        </div>
+                                        <div className="p-4 border-t border-white/10 bg-white/5"><button onClick={() => setShowSettings(false)} className="w-full py-3 bg-white text-black font-bold text-xs tracking-[0.2em] rounded hover:bg-gray-200">CONFIRM</button></div>
+                                    </div>
+                                </div>
+                            )}
+                        </>
+                    )}
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
